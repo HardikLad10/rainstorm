@@ -1,0 +1,65 @@
+# Program Design Specification
+
+This program requires you to use HyDFS (from MP3) and the Failure Detector (MP2) to build a new stream processing framework named **RainStorm**, which shares similarities with stream processing frameworks like Storm, Spark Streaming, etc.
+
+**RainStorm** is a stream processing framework where users specify a sequence of transformations on input data to produce one or more output data streams. Unlike MapReduce (which requires waiting for the entire computation to finish), stream processing frameworks like RainStorm allow for real-time analysis of continuous input data streams. User-defined transformations run in parallel and are not separated by barriers like in MapReduce. RainStorm can run on any number of machines; for this test, the maximum number of machines used will be 10.
+
+A **Stream** is a sequence of `<key, value>` tuples. The stream processing framework supports many stages of transformation. However, RainStorm supports **no more than three processing stages**. Furthermore, RainStorm must read input files from HyDFS and use them to produce a source stream (source stream) of `<filename:linenumber, line>` tuples for consumption by the first stage.
+
+Like MapReduce, each stage must have parallel tasks. Each task in a stage must process one or more input streams from the previous stage and produce one or more streams for the tasks in the next stage. The stream from the final stage must be (continuously) output to the console and appended to a single output file in HyDFS. Data flowing into a stage is partitioned evenly among the tasks of that stage (you may use hash partitioning).
+
+RainStorm tasks support three types of operators:
+1.  **Transform:** Applies a user-defined function to each tuple and sends it to the next stage (e.g., Replace).
+2.  **Filter:** Filters out tuples that do not satisfy a condition and sends the remaining ones to the next stage (e.g., Grep).
+3.  **AggregateByKey:** Maintains running aggregate statistics for all records seen so far and passes the aggregate to the next stage (e.g., Group count by key). Note that unlike the first two, this type of operator must remember state (i.e., aggregate statistics) across invocations.
+
+Based on the above, a grep+replace stream processing application can be implemented as follows:
+
+Source File -> Source Stream -> Filter (grep) Stage 1 -> Transform (replace) Stage 2 -> HyDFS Output File + Console Output
+
+First, a source process continuously reads from a source file on HyDFS, producing a stream of lines, and sends them to the tasks of the first stage based on line numbers. Each of the multiple parallel tasks in the first stage (Grep) filters out lines that do not contain a user-specified grep pattern and forwards only the lines containing that pattern to the second stage. Each of the multiple parallel tasks in the second stage (Replace) replaces the user-specified grep pattern in each line with another user-specified replacement pattern, and continuously outputs these lines to the console and an output file in HyDFS.
+
+Like MapReduce, each stage must have multiple tasks. Streams between two stages are partitioned by key. For example, the input key for the Grep stage is `file:linenumber`, while the input key for the Replace stage is `line` (line content). You must partition the stream entering a stage so that each task receives approximately the same number of tuples. You can use partitioning by hashing the key and taking the modulo of the number of tasks in the next stage. Each key must be assigned to exactly one task in a stage. Unlike MapReduce, there are no barriers between stages. Each task forwards a tuple to the next stage immediately after processing it. The tasks in the final stage must output tuples to the console and append them to the HyDFS output file.
+
+We will invoke RainStorm as follows:
+`RainStorm <Nstages> <Ntasks_per_stage> <op1_exe> <op1_args> … <opNstages_exe> <opNstages_args> <hydfs_src_directory> <hydfs_dest_filename> <exactly_once> <autoscale_enabled> <INPUT_RATE> <LW> <HW>`
+
+The first parameter specifies the number of stages in the application. The second parameter specifies the number of tasks per stage. Next is a series of `op_exe` and `op_args` pairs, one for each stage, which are the user-specified executable file and arguments for that stage. Each exe accepts a `<key, value>` tuple as input and produces zero or more `<key, value>` tuples. In our example application, `op1_args` could be the grep pattern used by `op1_exe` in stage 1. The two parameters with the `hydfs_` prefix specify the location of the input files and the final output file. The next two parameters (`exactly_once` and `autoscale_enabled`) are boolean values used to toggle these two features. The last 3 parameters are only required if `autoscale_enabled` is true. They are detailed below.
+
+Note that `op1_exe`, `op2_exe`, etc., are custom programs you will write based on the stream processing application (similar to how you write custom Map and Reduce functions). We will specify the exact stream processing application when releasing the demo instructions. Therefore, your framework must accept arbitrary `op_exe` programs and `op_args`, where these programs filter/transform a tuple and produce one or more tuples for each stage.
+
+**Design:** The RainStorm cluster has N server machines (up to the maximum number of VMs you own). One of them is the Leader, and the remaining N-1 are Worker servers. Similar to MapReduce, tasks are scheduled on Worker machines. The Leader is responsible for all critical functions, including receiving commands, scheduling tasks, determining hash partition functions, and handling Worker failures. In short, any coordination activity is done by the Leader. The Leader should distribute tasks roughly evenly across VMs; the total number of tasks in RainStorm is not limited by N. Furthermore, we assume the Leader will never fail.
+
+Worker failures must be tolerated. When a Worker fails, the Leader must quickly restart the tasks and add them to the appropriate stage. Worker failures must not result in incorrect output (see below for details).
+
+**Mandatory Requirement #1: Exactly-once semantics.**
+RainStorm supports **exactly-once semantics, even in the presence of failures**, meaning each input tuple is processed exactly once by each stage. This feature is toggled by the `exactly_once` command-line argument. Failures are triggered by killing a specific task in a stage. Note that only specific RainStorm tasks are killed, not HyDFS tasks. That is, **it can be assumed that HyDFS is always available**.
+
+To provide these semantics, each stage must track which tuples it has processed and which tuples the next stage has processed; the Source Stream "stage" only tracks the latter. Once a stage has processed a tuple, it must also send an acknowledgment (ack) to the previous stage (the sending task). If the sending task does not receive an ack on time, it re-sends the tuple until it receives an ack. The receiving task must check if the (resent) input tuple is a duplicate to avoid processing it a second time; it must discard duplicates but acknowledge (ack) them. How does a task detect duplicate tuples? One way is for the sending task to associate a unique ID with each output tuple, which the receiving task uses for detection.
+
+To support exactly-once semantics across task failures and restarts, each task must persist the above tracking information; in other words, each task maintains its own **append-only log file** in HyDFS to record this tracking information. Each task has an identity, and the Leader must ensure that a restarted task inherits the identity of the corresponding failed task, even if the task is restarted on a different VM than the failed task. The restarted task can use this identity to locate and open its log file in HyDFS. The restarted task can view (replay) its log file¹ to figure out which input tuples it has processed (and acked) and which output tuples the next stage has acked. If a task fails, the Leader must restart the task to restore the total number of tasks to the pre-failure level.
+
+Note that we will only test failures on tasks implementing filter or transform operators; **we will not test failures on stateful tasks implementing aggregation**. RainStorm must still filter duplicates entering aggregate tasks, but you do not need to worry about handling failures of the aggregate tasks themselves.
+
+If writing to HyDFS after processing every tuple is slow, you may consider batching as an optimization. For example, you can batch multiple tuples and interact with HyDFS once for a batch of input tuples.
+
+**Mandatory Requirement #2: Autoscaling.**
+RainStorm supports dynamically adjusting the number of tasks (#tasks) per stage based on processing load. This feature is toggled by the `autoscale_enabled` command-line argument. Designing exactly-once semantics that interact accurately with dynamic changes in the number of tasks in a stage is not easy. Therefore, to keep it simple, **when autoscaling is enabled, exactly-once semantics will be disabled**. However, we expect **at-least-once** delivery semantics during any autoscaling-triggered task count changes. In other words, we expect tuples never to be lost. Note: You may also assume that no failures (task or VM) will be triggered during any run where `autoscale_enabled` is set to true.
+
+RainStorm should support dynamic task adjustment as follows. The source process feeds data to the tasks of the first stage. The source process must maintain the stream sent to the first stage at a rate of `INPUT_RATE` tuples (lines)/second. If the input load of a stage drops below a **low-watermark** of `LW` tuples/second per task on average, the system must decrease the number of tasks in that stage by one. If the input load of a stage rises above a **high-watermark** of `HW` tuples/second per task on average, the system must increase the number of tasks in that stage by one. The system applies any changes to the number of tasks within a stage within N seconds after the input load crosses the watermark (the original text implies a cooling or stabilization period of N seconds). Each experiment/demo will start with `Ntasks_per_stage` for each stage, and the system will proportionally increase or decrease the number of tasks for a stage based on the watermarks and the input rate for that stage. The system must detect the input rate for *each* stage and autoscale that stage, not just react to the `INPUT_RATE` parameter, which only controls the input rate for the first stage. The three values `INPUT_RATE`, `LW`, and `HW` are all specified as arguments on the RainStorm command line.
+
+One way to design autoscaling is to run a central Resource Manager (RM) module on the Leader VM. The RM can monitor the per-task load of each stage and react to the per-stage input load by dynamically increasing or decreasing the number of tasks for a given stage. Note that we **do not require RainStorm to autoscale stateful stages**; i.e., the RM does not need to monitor and autoscale stages implementing aggregation.
+
+You must use code from MP1-3 in your RainStorm system. Use MP1 to log debug messages, MP2 to detect failures, and MP3 to store RainStorm's input, output, and intermediate data.
+
+Once your code works, your first test must confirm that the stream rate measured and reported by each task to the RM tracks the `INPUT_RATE` at the source. In other words, create 2 tasks per stage, have each stage simply pass through every tuple (i.e., make `op_exe` an identity function), and ensure the tuples/second rate measured and reported (by the RM) for all tasks in every stage equals the `INPUT_RATE`.
+
+Creating logs (debug messages)—one per Worker machine, and one on the Leader (including RM) machine—can be done via MP1 or grep queries. You can make the logs as detailed as needed (for debugging), but at a minimum, every machine must log when it starts/restarts a task, and the Leader machine must log the start and end of the entire run, the start and end of each task, task restarts after failures, and any task starts or stops triggered by autoscaling. We will ask to see log entries during the demo, which can be done via local grep or using the MP1 querier.
+
+The rest of the design is open, and you are free to choose. Design first, then implement. Keep your design and implementation as simple as possible.
+
+**Dataset:** The dataset used for testing has been placed in the `datebase` file.
+
+**Machines:** Ten virtual machines will be used during the test.
+
+¹ *Since HyDFS tasks never fail, RainStorm tasks always have access to the latest log files. Please run the "merge" command before RainStorm tasks replay the logs.*

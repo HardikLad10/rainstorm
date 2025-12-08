@@ -1,0 +1,39 @@
+syntax = "proto3";
+package query;
+
+// Uploader service
+service DFSHandler {
+    rpc create_file (stream DFSCreateMsg) returns (DFSResponseMsg) {}
+    rpc append_file (stream DFSAppendMsg) returns (DFSResponseMsg) {}
+    rpc replicate_create_file (stream DFSReplicateMsg) returns (DFSResponseMsg) {}
+    rpc merge_file(DFSQueryMsg) returns (DFSResponseMsg) {}
+    rpc query_replicate(DFSQueryMsg) returns (DFSResponseMsg) {}
+    rpc get_chunks(DFSQueryMsg) returns (stream DFSCreateMsg) {}
+    rpc send_chunks(stream DFSReplicateMsg) returns (DFSResponseMsg) {}
+    rpc get_file (DFSQueryMsg) returns (stream DFSCreateMsg) {}
+    rpc query_exists (DFSQueryMsg) returns (DFSResponseMsg) {}
+    rpc multi_append (DFSQueryMsg) returns (DFSResponseMsg) {}
+}
+
+message DFSQueryMsg {
+    string query = 1;
+}
+
+message DFSCreateMsg {
+    string metadata_json = 1;
+    bytes content = 2;
+}
+
+message DFSReplicateMsg {
+    string metadata_json = 1;
+    bytes content = 2;
+}
+
+message DFSAppendMsg {
+    string metadata_json = 1;
+    bytes content = 2;
+}
+
+message DFSResponseMsg {
+    string response = 1;
+}

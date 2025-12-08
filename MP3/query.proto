@@ -1,0 +1,15 @@
+syntax = "proto3";
+package query;
+
+// Uploader service
+service QueryHandler {
+    rpc query (QueryMsg) returns (ResponseMsg) {}
+}
+
+message QueryMsg {
+    string query = 1;
+}
+
+message ResponseMsg {
+    string response = 1;
+}
