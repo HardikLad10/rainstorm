@@ -521,7 +521,7 @@ MIT License - see LICENSE file for details
 
 ## 🎓 Academic Context
 
-This project was developed as part of **CS 425: Distributed Systems** at the University of Illinois Urbana-Champaign. It demonstrates:
+This project was developed as part of **CS 425: Distributed Systems** at the University of Illinois Urbana-Champaign, in collaboration with Puan Wang(puanw2@illinois.edu). It demonstrates:
 
 - **Distributed computing**: Leader-worker coordination, gossip protocols
 - **Stream processing**: Real-time pipelines, backpressure, rate limiting
