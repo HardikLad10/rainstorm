@@ -1,6 +1,7 @@
-# Exclude MP2 and MP3 folders
+# Exclude MP2, MP3, and Recommended_solution folders
 MP2/
 MP3/
+Recommended_solution/
 
 # Exclude local logs
 local_logs/
